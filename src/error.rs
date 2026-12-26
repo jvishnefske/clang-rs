@@ -78,6 +78,10 @@ error! {
         Dependent = (-3, "the type is a dependent type"),
         /// The type is an incomplete type.
         Incomplete = (-2, "the type is an incomplete type"),
+        /// The type is invalid or has no alignment (e.g., an overloaded function type).
+        Invalid = (-1, "the type is invalid"),
+        /// The type is undeduced.
+        Undeduced = (-6, "the type is undeduced"),
     }
 }
 
@@ -124,6 +128,10 @@ error! {
         VariableSize = (-4, "the type is a variable size type"),
         /// The supplied field name was invalid.
         InvalidFieldName = (-5, "invalid field name"),
+        /// The type is invalid or has no size (e.g., an overloaded function type).
+        Invalid = (-1, "the type is invalid"),
+        /// The type is undeduced.
+        Undeduced = (-6, "the type is undeduced"),
     }
 }
 

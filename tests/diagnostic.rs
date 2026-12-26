@@ -4,11 +4,14 @@ use clang::diagnostic::*;
 pub fn test(clang: &Clang) {
     let source = "
         int add(float a, float b) { return a + b; }
-        template <typename T> struct A { typedef T::U dependent; };
+        template <typename T> void f() { T::U dependent; }
         struct Integer { int i; }; Integer i = { i: 0 };
     ";
 
-    super::with_translation_unit(&clang, "test.cpp", source, &["-Wconversion"], |_, f, tu| {
+    // Windows targets default to Microsoft compatibility, which delays parsing template bodies and
+    // accepts a missing `typename`.
+    let arguments = &["-Wconversion", "-fno-delayed-template-parsing", "-fno-ms-compatibility"];
+    super::with_translation_unit(&clang, "test.cpp", source, arguments, |_, f, tu| {
         let file = tu.get_file(f).unwrap();
 
         let diagnostics = tu.get_diagnostics();
@@ -41,10 +44,10 @@ pub fn test(clang: &Clang) {
         ]);
 
         let text = "missing 'typename' prior to dependent type name 'T::U'";
-        assert_diagnostic_eq!(diagnostics[1], Severity::Error, text, file.get_location(3, 50), &[
-            range!(file, 3, 50, 3, 54)
+        assert_diagnostic_eq!(diagnostics[1], Severity::Error, text, file.get_location(3, 42), &[
+            range!(file, 3, 42, 3, 46)
         ], &[
-            FixIt::Insertion(file.get_location(3, 50), "typename ".into())
+            FixIt::Insertion(file.get_location(3, 42), "typename ".into())
         ]);
 
         let text = "use of GNU old-style field designator extension";

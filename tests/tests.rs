@@ -262,6 +262,36 @@ fn test() {
     });
 
     let source = "
+        int x = { 5 };
+        int y[3] = { 1, 2, 3 };
+        int z[1] = { 3, 2, 2 };
+    ";
+
+    with_entity(&clang, source, |e| {
+        #[cfg(feature="clang_3_9")]
+        fn test_evaluate_initializers<'tu>(e: Entity<'tu>) {
+            fn find_list<'tu>(entity: Entity<'tu>) -> Option<Entity<'tu>> {
+                if entity.get_kind() == EntityKind::InitListExpr {
+                    Some(entity)
+                } else {
+                    entity.get_children().into_iter().filter_map(find_list).next()
+                }
+            }
+
+            let lists = e.get_children().into_iter().map(|c| find_list(c).unwrap()).collect::<Vec<_>>();
+            assert_eq!(lists[0].evaluate(), Some(EvaluationResult::SignedInteger(5)));
+            assert_eq!(lists[1].evaluate(), None);
+            // libclang crashes when asked to evaluate this list, which error recovery left unchecked.
+            assert_eq!(lists[2].evaluate(), None);
+        }
+
+        #[cfg(not(feature="clang_3_9"))]
+        fn test_evaluate_initializers<'tu>(_: Entity<'tu>) { }
+
+        test_evaluate_initializers(e);
+    });
+
+    let source = "
         class B { };
         class A : public B {
         private:
@@ -337,8 +367,12 @@ fn test() {
         assert_eq!(children.len(), 2);
 
         assert_eq!(children[0].get_bit_field_width(), None);
-        assert_eq!(children[0].get_name(), None);
-        assert_eq!(children[0].get_display_name(), None);
+        // libclang 16.0 and later spell an anonymous struct with its location.
+        fn is_anonymous_struct_name(name: Option<String>) -> bool {
+            name.map_or(true, |n| n.starts_with("(anonymous struct at ") && n.ends_with(":2:20)"))
+        }
+        assert!(is_anonymous_struct_name(children[0].get_name()));
+        assert!(is_anonymous_struct_name(children[0].get_display_name()));
         assert!(!children[0].is_bit_field());
 
         if !cfg!(target_os="windows") {
@@ -1002,6 +1036,15 @@ fn test() {
         let _ = index.parser(f).unsaved(&[Unsaved::new(f, "int a = 644;")]).parse().unwrap();
     });
 
+    with_temporary_file("test.cpp", "int a = 322;", |_, f| {
+        // libclang reads unsaved contents up to their length, NUL characters included.
+        let index = Index::new(&clang, false, false);
+        let unsaved = [Unsaved::new(f, "int a = 644;\0\nint b = 1;")];
+        let tu = index.parser(f).unsaved(&unsaved).parse().unwrap();
+        let names = tu.get_entity().get_children().iter().map(|e| e.get_name()).collect::<Vec<_>>();
+        assert_eq!(names, &[Some("a".into()), Some("b".into())]);
+    });
+
     with_translation_unit(&clang, "test.cpp", "int a = 322;", &[], |d, _, tu| {
         assert_eq!(tu.get_file(d.join("test.c")), None);
     });
@@ -1053,6 +1096,90 @@ fn test() {
         assert_eq!(ts[1].get_alignof(), Ok(size));
         assert_eq!(ts[1].get_offsetof("b"), Ok(size * 8));
         assert_eq!(ts[1].get_sizeof(), Ok(size * 2));
+    });
+
+    let source = "
+        void a(int i) { }
+        void a(float f) { }
+        template <typename T> void b(T t) { a(t); }
+    ";
+
+    // Windows targets default to delayed template parsing, which leaves `b`'s body unparsed.
+    let arguments = &["-fno-delayed-template-parsing"];
+    with_translation_unit(&clang, "test.cpp", source, arguments, |_, _, tu| {
+        let e = tu.get_entity();
+        fn find_overload<'tu>(entity: Entity<'tu>) -> Option<Type<'tu>> {
+            match entity.get_type() {
+                Some(type_) if type_.get_kind() == TypeKind::Overload => Some(type_),
+                _ => entity.get_children().into_iter().filter_map(find_overload).next(),
+            }
+        }
+
+        // libclang crashes when asked to lay out an overloaded function type.
+        let overload = find_overload(e).unwrap();
+        assert_eq!(overload.get_alignof(), Err(AlignofError::Invalid));
+        assert_eq!(overload.get_sizeof(), Err(SizeofError::Invalid));
+    });
+
+    let source = "
+        struct A { void a() { } };
+        void function() { A a; a.a(); }
+    ";
+
+    with_entity(&clang, source, |e| {
+        fn find_bound_member<'tu>(entity: Entity<'tu>) -> Option<Type<'tu>> {
+            match entity.get_type() {
+                Some(type_) if type_.get_display_name() == "<bound member function type>" => {
+                    Some(type_)
+                }
+                _ => entity.get_children().into_iter().filter_map(find_bound_member).next(),
+            }
+        }
+
+        // libclang crashes when asked to lay out a bound member function type.
+        let bound = find_bound_member(e).unwrap();
+        assert_eq!(bound.get_alignof(), Err(AlignofError::Invalid));
+        assert_eq!(bound.get_sizeof(), Err(SizeofError::Invalid));
+    });
+
+    let source = "
+        union U;
+        extern union U u[];
+        extern union U (&r)[];
+        extern int i[];
+        extern int (&j)[];
+    ";
+
+    with_entity(&clang, source, |e| {
+        let types = e.get_children()[1..].iter().map(|c| c.get_type().unwrap()).collect::<Vec<_>>();
+        // libclang crashes when asked to align an incomplete array of an incomplete type.
+        assert_eq!(types[0].get_alignof(), Err(AlignofError::Incomplete));
+        assert_eq!(types[1].get_alignof(), Err(AlignofError::Incomplete));
+        assert_eq!(types[2].get_alignof(), Ok(mem::align_of::<c_int>()));
+        assert_eq!(types[3].get_alignof(), Ok(mem::align_of::<c_int>()));
+    });
+
+    let source = "
+        template <typename T> struct A { };
+        A a;
+    ";
+
+    // Class template argument deduction needs C++17, which Windows targets don't default to.
+    let arguments = &["-std=c++17"];
+    with_translation_unit(&clang, "test.cpp", source, arguments, |_, _, tu| {
+        let e = tu.get_entity();
+        #[cfg(feature="clang_3_9")]
+        fn test_undeduced<'tu>(e: Entity<'tu>) {
+            // libclang crashes when asked to lay out an elaborated undeduced type.
+            let type_ = e.get_children()[1].get_type().unwrap();
+            assert_eq!(type_.get_alignof(), Err(AlignofError::Undeduced));
+            assert_eq!(type_.get_sizeof(), Err(SizeofError::Undeduced));
+        }
+
+        #[cfg(not(feature="clang_3_9"))]
+        fn test_undeduced<'tu>(_: Entity<'tu>) { }
+
+        test_undeduced(e);
     });
 
     let source = "

@@ -8,50 +8,85 @@ on:
     branches:
       - master
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  ci:
-    name: CI
-    runs-on: ${{ matrix.os }}
+  linux:
+    name: CI (ubuntu-24.04, libclang ${{ matrix.llvm }})
+    runs-on: ubuntu-24.04
     strategy:
+      fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-        clang: [["10.0", "clang_10_0"]]
-        rust: ["1.40.0"]
+        llvm: ["16", "17", "18"]
+    env:
+      LIBCLANG_PATH: /usr/lib/llvm-${{ matrix.llvm }}/lib
+      LLVM_CONFIG_PATH: /usr/lib/llvm-${{ matrix.llvm }}/bin/llvm-config
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v2
-      # LLVM and Clang
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install libclang
+        env:
+          LLVM_VERSION: ${{ matrix.llvm }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "libclang-${LLVM_VERSION}-dev" "llvm-${LLVM_VERSION}-dev"
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Cargo Test (Dynamic)
+        run: cargo test --locked --verbose --features clang_10_0 -- --nocapture
+      - name: Cargo Test (Runtime)
+        run: cargo test --locked --verbose --features "clang_10_0 runtime" -- --nocapture
+
+  other:
+    name: CI (${{ matrix.os }}, libclang 18)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            libdir: lib
+          - os: windows-latest
+            libdir: bin
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Cache LLVM and Clang
         id: cache-llvm
-        uses: actions/cache@v2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/llvm-${{ matrix.clang[0] }}
-          key: ${{ matrix.os }}-llvm-${{ matrix.clang[0] }}
+          path: ${{ runner.temp }}/llvm-18
+          key: ${{ matrix.os }}-${{ runner.arch }}-llvm-18
       - name: Install LLVM and Clang
-        uses: KyleMayes/install-llvm-action@v1
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
         with:
-          version: ${{ matrix.clang[0] }}
-          directory: ${{ runner.temp }}/llvm-${{ matrix.clang[0] }}
+          version: "18"
+          directory: ${{ runner.temp }}/llvm-18
           cached: ${{ steps.cache-llvm.outputs.cache-hit }}
-      # Rust
+          env: true
+      - name: Point clang-sys at libclang
+        shell: bash
+        env:
+          LIBDIR: ${{ matrix.libdir }}
+        run: echo "LIBCLANG_PATH=${RUNNER_TEMP}/llvm-18/${LIBDIR}" >> "$GITHUB_ENV"
       - name: Install Rust
-        uses: actions-rs/toolchain@v1
-        with:
-          toolchain: ${{ matrix.rust }}
-      # Test
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
       - name: Cargo Test (Dynamic)
-        uses: actions-rs/cargo@v1
-        env:
-          LIBCLANG_PATH: ${{ runner.temp }}/llvm-${{ matrix.clang[0] }}/lib
-          LLVM_CONFIG_PATH: ${{ runner.temp }}/llvm-${{ matrix.clang[0] }}/bin/llvm-config
-        with:
-          command: test
-          args: --verbose --features ${{ matrix.clang[1] }} -- --nocapture
+        shell: bash
+        run: cargo test --locked --verbose --features clang_10_0 -- --nocapture
       - name: Cargo Test (Runtime)
-        uses: actions-rs/cargo@v1
-        env:
-          LIBCLANG_PATH: ${{ runner.temp }}/llvm-${{ matrix.clang[0] }}/lib
-          LLVM_CONFIG_PATH: ${{ runner.temp }}/llvm-${{ matrix.clang[0] }}/bin/llvm-config
-        with:
-          command: test
-          args: --verbose --features "${{ matrix.clang[1] }} runtime" -- --nocapture
+        shell: bash
+        run: cargo test --locked --verbose --features "clang_10_0 runtime" -- --nocapture

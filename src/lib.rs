@@ -47,7 +47,7 @@ use std::sync::atomic::{self, AtomicBool};
 
 use clang_sys::*;
 
-use libc::{c_int, c_uint, c_ulong};
+use libc::{c_char, c_int, c_uint, c_ulong};
 
 use completion::{Completer, CompletionString};
 use diagnostic::{Diagnostic};
@@ -809,10 +809,12 @@ pub enum EntityKind {
 impl EntityKind {
     fn from_raw(raw: c_int) -> Option<Self> {
         match raw {
-            1..=50 | 70..=73 | 100..=149 | 200..=280 | 300 | 400..=441 | 500..=503 | 600..=603
+            1..=50 | 70..=73 | 100..=149 | 200..=285 | 300 | 400..=441 | 500..=503 | 600..=603
             | 700 => {
                 Some(unsafe { mem::transmute(raw) })
             }
+            // `libclang` 15.0 and later number the translation unit 350.
+            350 => Some(EntityKind::TranslationUnit),
             _ => None,
         }
     }
@@ -1835,6 +1837,10 @@ impl<'tu> Entity<'tu> {
             EvaluationResult::SignedInteger(clang_EvalResult_getAsInt(e) as i64)
         }
 
+        if self.is_aggregate_initializer() {
+            return None;
+        }
+
         unsafe {
             clang_Cursor_Evaluate(self.raw).map(|e| {
                 assert!(!e.is_null());
@@ -1852,6 +1858,21 @@ impl<'tu> Entity<'tu> {
                 result
             })
         }
+    }
+
+    /// Returns whether this AST entity is an initializer list of an array or record type.
+    ///
+    /// Such a list never evaluates to a result `libclang` reports, and `libclang` crashes when
+    /// asked to evaluate one that error recovery left unchecked (e.g., `int a[1] = { 1, 2 };`).
+    #[cfg(feature="clang_3_9")]
+    fn is_aggregate_initializer(&self) -> bool {
+        self.get_kind() == EntityKind::InitListExpr && self.get_type().map_or(false, |t| {
+            match t.get_canonical_type().get_kind() {
+                TypeKind::ConstantArray | TypeKind::IncompleteArray | TypeKind::VariableArray
+                | TypeKind::DependentSizedArray | TypeKind::Record => true,
+                _ => false,
+            }
+        })
     }
 
     /// Returns the categorization of this AST entity.
@@ -2166,7 +2187,7 @@ impl<'tu> Entity<'tu> {
     #[cfg(feature="clang_3_7")]
     pub fn get_offset_of_field(&self) -> Result<usize, OffsetofError> {
         let offsetof_ = unsafe { clang_Cursor_getOffsetOfField(self.raw) };
-        OffsetofError::from_error(offsetof_).map(|_| offsetof_ as usize)
+        utility::to_layout(offsetof_, OffsetofError::Parent)
     }
 
     /// Returns the overloaded declarations referenced by this overloaded declaration reference, if
@@ -2189,7 +2210,7 @@ impl<'tu> Entity<'tu> {
             let (mut raw, mut count) = (ptr::null_mut(), 0);
             clang_getOverriddenCursors(self.raw, &mut raw, &mut count);
             if !raw.is_null() {
-                let raws = slice::from_raw_parts(raw, count as usize);
+                let raws = utility::raw_slice(raw, count as usize);
                 let methods = raws.iter().map(|e| Entity::from_raw(*e, self.tu)).collect();
                 clang_disposeOverriddenCursors(raw);
                 Some(methods)
@@ -3047,7 +3068,7 @@ impl<'i> TranslationUnit<'i> {
     pub fn get_memory_usage(&self) -> HashMap<MemoryUsage, usize> {
         unsafe {
             let raw = clang_getCXTUResourceUsage(self.ptr);
-            let raws = slice::from_raw_parts(raw.entries, raw.numEntries as usize);
+            let raws = utility::raw_slice(raw.entries, raw.numEntries as usize);
             let usage = raws
                 .iter()
                 .flat_map(|u| MemoryUsage::from_raw(u.kind).map(|kind| (kind, u.amount as usize)))
@@ -3065,7 +3086,10 @@ impl<'i> TranslationUnit<'i> {
     pub fn get_skipped_ranges(&'i self) -> Vec<SourceRange<'i>> {
         unsafe {
             let raw = clang_getAllSkippedRanges(self.ptr);
-            let raws = slice::from_raw_parts((*raw).ranges, (*raw).count as usize);
+            if raw.is_null() {
+                return vec![];
+            }
+            let raws = utility::raw_slice((*raw).ranges, (*raw).count as usize);
             let ranges = raws.iter().map(|r| SourceRange::from_raw(*r, self)).collect();
             clang_disposeSourceRangeList(raw);
             ranges
@@ -3180,9 +3204,26 @@ impl<'tu> Type<'tu> {
     /// * this type is a dependent type
     /// * this type is an incomplete type
     pub fn get_alignof(&self) -> Result<usize, AlignofError> {
-        let alignof_ = unsafe { clang_Type_getAlignOf(self.raw) };
-        AlignofError::from_error(alignof_).map(|_| alignof_ as usize)
+        // Sugar (typedefs, elaborated names) does not change the alignment, and `libclang`
+        // recognizes some types it cannot align only without it.
+        let canonical = self.get_canonical_type();
+        if canonical.has_no_layout() {
+            return Err(AlignofError::Invalid);
+        }
+        // `libclang` aligns a reference as its referenced type and an incomplete array as its
+        // element type, and crashes if that type is incomplete, so it is asked about that type.
+        let inner = match canonical.get_kind() {
+            TypeKind::LValueReference | TypeKind::RValueReference => canonical.get_pointee_type(),
+            TypeKind::IncompleteArray => canonical.get_element_type(),
+            _ => None,
+        };
+        if let Some(inner) = inner {
+            return inner.get_alignof();
+        }
+        let alignof_ = unsafe { clang_Type_getAlignOf(canonical.raw) };
+        utility::to_layout(alignof_, AlignofError::Invalid)
     }
+
 
     /// Returns the offset of the field with the supplied name in this record type in bits.
     ///
@@ -3194,7 +3235,7 @@ impl<'tu> Type<'tu> {
     pub fn get_offsetof<F: AsRef<str>>(&self, field: F) -> Result<usize, OffsetofError> {
         let field = utility::from_string(field);
         let offsetof_ = unsafe { clang_Type_getOffsetOf(self.raw, field.as_ptr()) };
-        OffsetofError::from_error(offsetof_).map(|_| offsetof_ as usize)
+        utility::to_layout(offsetof_, OffsetofError::Parent)
     }
 
     /// Returns the size of this type in bytes.
@@ -3205,8 +3246,34 @@ impl<'tu> Type<'tu> {
     /// * this type is an incomplete type
     /// * this type is a variable size type
     pub fn get_sizeof(&self) -> Result<usize, SizeofError> {
-        let sizeof_ = unsafe { clang_Type_getSizeOf(self.raw) };
-        SizeofError::from_error(sizeof_).map(|_| sizeof_ as usize)
+        // Sugar (typedefs, elaborated names) does not change the size, and `libclang` recognizes
+        // some types it cannot lay out (e.g., the undeduced `A` in `A a;` for a class template `A`
+        // whose arguments cannot be deduced) only without it.
+        let canonical = self.get_canonical_type();
+        if canonical.has_no_layout() {
+            return Err(SizeofError::Invalid);
+        }
+        let sizeof_ = unsafe { clang_Type_getSizeOf(canonical.raw) };
+        utility::to_layout(sizeof_, SizeofError::Invalid)
+    }
+
+
+    /// Returns whether this is a placeholder type that `libclang` cannot lay out.
+    ///
+    /// `libclang` crashes instead of reporting an error when asked for the size or alignment of a
+    /// placeholder type, such as the overloaded function type of `f` in `f(t)` or the bound member
+    /// function type of `s.f` in `s.f()`. Clang spells every placeholder type as `<... type>`, and
+    /// `libclang` reports the ones it has no kind for as unexposed. A dependent type is a
+    /// placeholder too, but `libclang` reports it as such.
+    fn has_no_layout(&self) -> bool {
+        match self.get_kind() {
+            TypeKind::Overload => true,
+            TypeKind::Unexposed => {
+                let name = self.get_display_name();
+                name.starts_with('<') && name.ends_with('>')
+            }
+            _ => false,
+        }
     }
 
     /// Returns the address space of this type.
@@ -3501,15 +3568,17 @@ impl<'tu> cmp::Eq for Type<'tu> { }
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Unsaved {
     path: CString,
-    contents: CString,
+    contents: String,
 }
 
 impl Unsaved {
     //- Constructors -----------------------------
 
     /// Constructs a new `Unsaved`.
+    ///
+    /// The contents may contain NUL characters: `libclang` reads them up to their length.
     pub fn new<P: AsRef<Path>, C: AsRef<str>>(path: P, contents: C) -> Unsaved {
-        Unsaved { path: utility::from_path(path), contents: utility::from_string(contents) }
+        Unsaved { path: utility::from_path(path), contents: contents.as_ref().into() }
     }
 
     //- Accessors --------------------------------
@@ -3517,8 +3586,8 @@ impl Unsaved {
     fn as_raw(&self) -> CXUnsavedFile {
         CXUnsavedFile {
             Filename: self.path.as_ptr(),
-            Contents: self.contents.as_ptr(),
-            Length: self.contents.as_bytes().len() as c_ulong,
+            Contents: self.contents.as_ptr() as *const c_char,
+            Length: self.contents.len() as c_ulong,
         }
     }
 }

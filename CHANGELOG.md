@@ -1,3 +1,26 @@
+## [Unreleased]
+
+### Added
+- Added `Invalid` and `Undeduced` variants to `AlignofError` and `SizeofError`
+- Added fuzz targets (`fuzz/`) and a CI workflow that runs them
+
+### Changed
+- `Unsaved` contents may contain NUL characters
+- CI now tests against `libclang` 16, 17 and 18 and commits `Cargo.lock`
+
+### Fixed
+- Fixed undefined behavior when `libclang` returns an empty list as a null pointer
+- Fixed negative layout results from `libclang` being returned as huge sizes, alignments and offsets
+- Fixed crashes in `libclang` when laying out placeholder types (overloaded and bound member
+  function types), undeduced types, and incomplete arrays of incomplete types
+- Fixed a crash in `libclang` when evaluating an array or record initializer list that error
+  recovery left unchecked
+- Fixed `EntityKind` for the translation unit and the OpenMP directives added in `libclang` 10.0
+  being reported as `NotImplemented` (`libclang` 15.0 and later number the translation unit 350)
+- Fixed `sonar` finders for `libclang` 16.0 and later, which spell anonymous tags with their
+  typedef's name and wrap every type name in an elaborated type
+- Fixed `sonar::find_definitions` treating identifiers such as `inf` and `nan` as numbers
+
 ## [2.0.0] - 2022-05-18
 
 ### Changed
