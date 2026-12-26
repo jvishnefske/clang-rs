@@ -18,7 +18,6 @@ use std::cmp;
 use std::fmt;
 use std::hash;
 use std::mem;
-use std::slice;
 use std::path::{Path, PathBuf};
 
 use clang_sys::*;
@@ -102,7 +101,10 @@ impl<'tu> File<'tu> {
     pub fn get_skipped_ranges(&self) -> Vec<SourceRange<'tu>> {
         unsafe {
             let raw = clang_getSkippedRanges(self.tu.ptr, self.ptr);
-            let raws = slice::from_raw_parts((*raw).ranges, (*raw).count as usize);
+            if raw.is_null() {
+                return vec![];
+            }
+            let raws = utility::raw_slice((*raw).ranges, (*raw).count as usize);
             let ranges = raws.iter().map(|r| SourceRange::from_raw(*r, self.tu)).collect();
             clang_disposeSourceRangeList(raw);
             ranges
@@ -446,11 +448,7 @@ impl<'tu> SourceRange<'tu> {
             let (mut raw, mut count) = (mem::MaybeUninit::uninit(), mem::MaybeUninit::uninit());
             clang_tokenize(self.tu.ptr, self.raw, raw.as_mut_ptr(), count.as_mut_ptr());
             let (raw, count) = (raw.assume_init(), count.assume_init());
-            let raws = if raw.is_null() {
-                &[]
-            } else {
-                slice::from_raw_parts(raw, count as usize)
-            };
+            let raws = utility::raw_slice(raw, count as usize);
             let tokens = raws.iter().map(|t| Token::from_raw(*t, self.tu)).collect();
             if !raw.is_null() {
                 clang_disposeTokens(self.tu.ptr, raw, count);

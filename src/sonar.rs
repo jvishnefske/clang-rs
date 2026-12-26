@@ -18,7 +18,8 @@ use std::vec;
 use std::collections::{HashSet};
 use std::str::{FromStr};
 
-use super::{Entity, EntityKind, Type, TypeKind};
+use super::{Entity, EntityKind, Type, TypeKind, Usr};
+use super::token::{TokenKind};
 
 //================================================
 // Enums
@@ -45,12 +46,18 @@ impl DefinitionValue {
         }
 
         let (negated, number) = if tokens.len() == 2 {
-            (false, tokens[1].get_spelling())
+            (false, &tokens[1])
         } else if tokens.len() == 3 && tokens[1].get_spelling() == "-" {
-            (true, tokens[2].get_spelling())
+            (true, &tokens[2])
         } else {
             return None;
         };
+
+        // Only a number literal is a value: `f64` also parses identifiers such as `inf` and `nan`.
+        if number.get_kind() != TokenKind::Literal {
+            return None;
+        }
+        let number = number.get_spelling();
 
         if let Ok(integer) = u64::from_str(&number) {
             Some(DefinitionValue::Integer(negated, integer))
@@ -321,7 +328,47 @@ fn is_alias(type_: Type, name: &str) -> bool {
 }
 
 fn is_elaborated(type_: Type) -> bool {
-    type_.is_elaborated().unwrap_or(type_.get_kind() == TypeKind::Unexposed)
+    type_.is_elaborated().unwrap_or(type_.get_kind() == TypeKind::Unexposed) && names_tag(type_)
+}
+
+/// Returns whether the supplied elaborated type names an enum, struct, or union.
+///
+/// `libclang` 16.0 and later wrap every written type name in an elaborated type, typedef names
+/// included, so the elaborated type alone no longer says that a tag was named.
+#[cfg(feature="clang_3_9")]
+fn names_tag(type_: Type) -> bool {
+    type_.get_elaborated_type().map_or(true, |named| match named.get_kind() {
+        TypeKind::Record | TypeKind::Enum => true,
+        _ => false,
+    })
+}
+
+#[cfg(not(feature="clang_3_9"))]
+fn names_tag(_: Type) -> bool {
+    true
+}
+
+/// Returns whether the supplied enum, struct, or union declaration has no name of its own.
+///
+/// `libclang` before 16.0 spells such a declaration as nothing. Later versions spell one that is
+/// declared in a typedef (`typedef struct { .. } S;`) with the typedef's name, which its USR marks
+/// as anonymous (`@SA@S`), and spell any other one as `struct (unnamed at ..)`.
+fn is_unnamed_tag(entity: &Entity) -> bool {
+    let name = match entity.get_name() {
+        Some(name) => name,
+        None => return true,
+    };
+    if name.contains("(unnamed ") || name.contains("(anonymous ") {
+        return true;
+    }
+    let marker = match entity.get_kind() {
+        EntityKind::EnumDecl => "@EA@",
+        EntityKind::StructDecl => "@SA@",
+        EntityKind::UnionDecl => "@UA@",
+        _ => return false,
+    };
+    let suffix = format!("{}{}", marker, name);
+    entity.get_usr().map_or(false, |Usr(usr)| usr.ends_with(&suffix))
 }
 
 fn next<'tu>(
@@ -332,6 +379,9 @@ fn next<'tu>(
 ) -> Option<Declaration<'tu>> {
     for entity in entities {
         if entity.get_kind() == kind {
+            if is_unnamed_tag(&entity) {
+                continue;
+            }
             if let Some(name) = entity.get_name() {
                 if !seen.contains(&name) {
                     seen.insert(name);
@@ -348,7 +398,7 @@ fn next<'tu>(
                 let declaration = underlying.get_declaration().unwrap();
 
                 let complete = declaration.get_type().map_or(false, |t| t.get_sizeof().is_ok());
-                let anonymous = declaration.get_display_name().is_none();
+                let anonymous = is_unnamed_tag(&declaration);
                 let same = entity.get_display_name() == declaration.get_display_name();
 
                 seen.insert(name);

@@ -12,8 +12,13 @@ pub fn test(clang: &Clang) {
         ($declaration:expr, $name:expr, DIFFERENT) => ({
             let declaration = $declaration;
             assert_eq!(declaration.name, $name);
-            assert_eq!(declaration.entity.get_name(), None);
-            assert_eq!(declaration.source.unwrap().get_name(), Some($name.into()));
+            // libclang 16.0 and later spell an anonymous tag with the name of its typedef.
+            let name = declaration.entity.get_name();
+            assert!(name.is_none() || name == Some($name.into()));
+            let source = declaration.source.unwrap();
+            assert_ne!(declaration.entity, source);
+            assert_eq!(source.get_kind(), EntityKind::TypedefDecl);
+            assert_eq!(source.get_name(), Some($name.into()));
         });
     }
 
@@ -22,6 +27,8 @@ pub fn test(clang: &Clang) {
         #define B -322
         #define C 3.14159
         #define D -2.71828
+        #define E inf
+        #define F -nan
     ";
 
     super::with_temporary_file("header.h", source, |_, f| {
@@ -31,7 +38,7 @@ pub fn test(clang: &Clang) {
         let tu = index.parser(f).detailed_preprocessing_record(true).parse().unwrap();
 
         let definitions = sonar::find_definitions(tu.get_entity().get_children()).filter(|d| {
-            !d.entity.is_in_system_header()
+            d.entity.is_in_main_file()
         }).collect::<Vec<_>>();
         assert_eq!(definitions.len(), 4);
 

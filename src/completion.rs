@@ -17,7 +17,6 @@
 use std::fmt;
 use std::mem;
 use std::ptr;
-use std::slice;
 use std::cmp::{self, Ordering};
 use std::marker::{PhantomData};
 use std::path::{PathBuf};
@@ -334,7 +333,7 @@ impl CompletionResults {
     /// Returns the code completion results in this set of code completion results.
     pub fn get_results(&self) -> Vec<CompletionResult> {
         unsafe {
-            let raws = slice::from_raw_parts((*self.ptr).Results, (*self.ptr).NumResults as usize);
+            let raws = utility::raw_slice((*self.ptr).Results, (*self.ptr).NumResults as usize);
             raws.iter().cloned().map(CompletionResult::from_raw).collect()
         }
     }
