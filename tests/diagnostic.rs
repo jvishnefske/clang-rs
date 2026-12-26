@@ -8,7 +8,10 @@ pub fn test(clang: &Clang) {
         struct Integer { int i; }; Integer i = { i: 0 };
     ";
 
-    super::with_translation_unit(&clang, "test.cpp", source, &["-Wconversion"], |_, f, tu| {
+    // Windows targets default to Microsoft compatibility, which delays parsing template bodies and
+    // accepts a missing `typename`.
+    let arguments = &["-Wconversion", "-fno-delayed-template-parsing", "-fno-ms-compatibility"];
+    super::with_translation_unit(&clang, "test.cpp", source, arguments, |_, f, tu| {
         let file = tu.get_file(f).unwrap();
 
         let diagnostics = tu.get_diagnostics();

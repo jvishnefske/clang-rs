@@ -9,8 +9,9 @@ use std::collections::HashSet;
 
 use clang::sonar;
 use clang::token::TokenKind;
-use clang::{Clang, Index, Unsaved};
 use libfuzzer_sys::fuzz_target;
+
+mod common;
 
 fn assert_unique<'a, I: Iterator<Item = &'a str>>(names: I) {
     let mut seen = HashSet::new();
@@ -20,24 +21,10 @@ fn assert_unique<'a, I: Iterator<Item = &'a str>>(names: I) {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let Ok(source) = std::str::from_utf8(data) else {
-        return;
-    };
-    let Ok(clang) = Clang::new() else {
-        return;
-    };
-    let index = Index::new(&clang, false, false);
-    let path = "fuzz.h";
-    let unsaved = [Unsaved::new(path, source)];
-    let Ok(tu) = index
-        .parser(path)
-        .arguments(&["-x", "c"])
-        .unsaved(&unsaved)
-        .detailed_preprocessing_record(true)
-        .parse()
-    else {
-        return;
-    };
+    common::with_translation_unit(data, "fuzz.h", &["-x", "c"], |_, tu| check_finders(tu));
+});
+
+fn check_finders(tu: &clang::TranslationUnit) {
     let children = tu.get_entity().get_children();
 
     let definitions = sonar::find_definitions(children.clone()).collect::<Vec<_>>();
@@ -66,4 +53,4 @@ fuzz_target!(|data: &[u8]| {
     assert_unique(typedefs.iter().map(|d| d.name.as_str()));
     let unions = sonar::find_unions(children).collect::<Vec<_>>();
     assert_unique(unions.iter().map(|d| d.name.as_str()));
-});
+}

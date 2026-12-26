@@ -5,8 +5,10 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use clang::{Clang, Entity, Index, TranslationUnit, Unsaved};
+use clang::{Entity, TranslationUnit};
 use libfuzzer_sys::fuzz_target;
+
+mod common;
 
 /// The most entities visited per input, so deep or wide ASTs stay fast.
 const MAX_ENTITIES: usize = 4096;
@@ -94,39 +96,23 @@ fn check_tokens(tu: &TranslationUnit, source: &str) {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let Ok(source) = std::str::from_utf8(data) else {
-        return;
-    };
-    let Ok(clang) = Clang::new() else {
-        return;
-    };
-    let index = Index::new(&clang, false, false);
     let path = "fuzz.cpp";
-    let unsaved = [Unsaved::new(path, source)];
-    let Ok(tu) = index
-        .parser(path)
-        .arguments(&["-std=c++17"])
-        .unsaved(&unsaved)
-        .detailed_preprocessing_record(true)
-        .parse()
-    else {
-        return;
-    };
+    common::with_translation_unit(data, path, &["-std=c++17"], |source, tu| {
+        for diagnostic in tu.get_diagnostics() {
+            let _ = diagnostic.get_severity();
+            let _ = diagnostic.get_ranges();
+            let _ = diagnostic.get_fix_its();
+            let _ = diagnostic.formatter().format();
+        }
 
-    for diagnostic in tu.get_diagnostics() {
-        let _ = diagnostic.get_severity();
-        let _ = diagnostic.get_ranges();
-        let _ = diagnostic.get_fix_its();
-        let _ = diagnostic.formatter().format();
-    }
-
-    let mut budget = MAX_ENTITIES;
-    visit_entity(tu.get_entity(), &mut budget);
-    if let Some(file) = tu.get_file(path) {
-        let _ = file.get_skipped_ranges();
-        let _ = file.is_include_guarded();
-    }
-    let _ = tu.get_skipped_ranges();
-    let _ = tu.get_memory_usage();
-    check_tokens(&tu, source);
+        let mut budget = MAX_ENTITIES;
+        visit_entity(tu.get_entity(), &mut budget);
+        if let Some(file) = tu.get_file(path) {
+            let _ = file.get_skipped_ranges();
+            let _ = file.is_include_guarded();
+        }
+        let _ = tu.get_skipped_ranges();
+        let _ = tu.get_memory_usage();
+        check_tokens(tu, source);
+    });
 });

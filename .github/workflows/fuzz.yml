@@ -75,6 +75,7 @@ jobs:
           esac
           case "$seconds" in
             ''|*[!0-9]*) echo "seconds must be a whole number" >&2; exit 1 ;;
+            *) ;;
           esac
           echo "FUZZ_SECONDS=$seconds" >> "$GITHUB_ENV"
       - name: Fuzz
