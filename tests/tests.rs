@@ -1104,7 +1104,10 @@ fn test() {
         template <typename T> void b(T t) { a(t); }
     ";
 
-    with_entity(&clang, source, |e| {
+    // Windows targets default to delayed template parsing, which leaves `b`'s body unparsed.
+    let arguments = &["-fno-delayed-template-parsing"];
+    with_translation_unit(&clang, "test.cpp", source, arguments, |_, _, tu| {
+        let e = tu.get_entity();
         fn find_overload<'tu>(entity: Entity<'tu>) -> Option<Type<'tu>> {
             match entity.get_type() {
                 Some(type_) if type_.get_kind() == TypeKind::Overload => Some(type_),
@@ -1161,7 +1164,10 @@ fn test() {
         A a;
     ";
 
-    with_entity(&clang, source, |e| {
+    // Class template argument deduction needs C++17, which Windows targets don't default to.
+    let arguments = &["-std=c++17"];
+    with_translation_unit(&clang, "test.cpp", source, arguments, |_, _, tu| {
+        let e = tu.get_entity();
         #[cfg(feature="clang_3_9")]
         fn test_undeduced<'tu>(e: Entity<'tu>) {
             // libclang crashes when asked to lay out an elaborated undeduced type.
