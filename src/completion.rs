@@ -168,14 +168,16 @@ impl<'tu> Completer<'tu> {
 
     /// Runs code completion.
     pub fn complete(&self) -> CompletionResults {
+        // libclang takes an array of `CXUnsavedFile`, which `Unsaved` is not laid out as.
+        let unsaved = self.unsaved.iter().map(|u| u.as_raw()).collect::<Vec<_>>();
         unsafe {
             let ptr = clang_codeCompleteAt(
                 self.tu.ptr,
                 utility::from_path(&self.file).as_ptr(),
                 self.line as c_uint,
                 self.column as c_uint,
-                self.unsaved.as_ptr() as *mut CXUnsavedFile,
-                self.unsaved.len() as c_uint,
+                unsaved.as_ptr() as *mut CXUnsavedFile,
+                unsaved.len() as c_uint,
                 self.flags,
             );
             CompletionResults::from_ptr(ptr)
