@@ -1,4 +1,5 @@
 use std::ffi::{OsStr};
+use std::collections::{HashSet};
 use std::path::{Path};
 
 use clang::*;
@@ -140,4 +141,64 @@ pub fn test(clang: &Clang) {
         assert_location_eq!(range.get_end().get_spelling_location(), Some(f), 1, 6, 5);
     });
 
+}
+
+pub fn test_references_and_identity(clang: &Clang) {
+    // References, offsets, and the identity of files, locations, and ranges.
+
+    let source = "int a = 1;\nint b = a + a;\nint c = a;\n";
+    super::with_translation_unit(&clang, "test.cpp", source, &[], |p, f, tu| {
+        let file = tu.get_file(f).unwrap();
+        let a = tu.get_entity().get_children()[0];
+        assert_eq!(a.get_name(), Some("a".into()));
+
+        // The declaration and all three uses are references to `a`.
+        let references = file.get_references(a);
+        let lines = references.iter()
+            .map(|r| r.get_location().unwrap().get_file_location())
+            .map(|l| (l.line, l.column))
+            .collect::<Vec<_>>();
+        assert_eq!(lines, &[(1, 5), (2, 9), (2, 13), (3, 9)]);
+        assert!(references[1..].iter().all(|r| r.get_reference() == Some(a)));
+
+        // A visitor that stops after the first reference ends visitation early.
+        let mut visited = vec![];
+        let ended = file.visit_references(a, |e, range| {
+            visited.push((e, range));
+            false
+        });
+        assert!(ended);
+        assert_eq!(visited.len(), 1);
+        assert_eq!(visited[0].1, range!(file, 1, 5, 1, 6));
+        assert!(!file.visit_references(a, |_, _| true));
+
+        // Offsets count from the start of the file.
+        let location = file.get_offset_location(15);
+        assert_eq!(location, file.get_location(2, 5));
+        assert_eq!(location.get_file_location().offset, 15);
+        assert_eq!(location.get_entity().and_then(|e| e.get_name()), Some("b".into()));
+
+        let debug = format!("{:?}", location);
+        assert!(debug.contains("line: 2, column: 5, offset: 15"), "{}", debug);
+        assert_eq!(format!("{:?}", file), format!("File {{ path: {:?} }}", f));
+
+        let range = range!(file, 2, 1, 2, 4);
+        let debug = format!("{:?}", range);
+        assert!(debug.starts_with("SourceRange { start: SourceLocation {"), "{}", debug);
+        assert!(debug.contains("line: 2, column: 4, offset: 14"), "{}", debug);
+
+        // Equal values hash equally, so sets hold one of each.
+        let files = [file, tu.get_file(f).unwrap()].iter().cloned().collect::<HashSet<_>>();
+        assert_eq!(files.len(), 1);
+
+        let locations = [location, file.get_location(2, 5), file.get_location(3, 1)]
+            .iter().cloned().collect::<HashSet<_>>();
+        assert_eq!(locations.len(), 2);
+
+        let ranges = [range, range!(file, 2, 1, 2, 4), range!(file, 1, 1, 1, 4)]
+            .iter().cloned().collect::<HashSet<_>>();
+        assert_eq!(ranges.len(), 2);
+
+        assert_eq!(p.join("test.cpp"), file.get_path());
+    });
 }

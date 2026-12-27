@@ -121,10 +121,16 @@ fn test() {
     println!("libclang: {}", get_version());
 
     completion_test::test(&clang);
+    completion_test::test_overload(&clang);
+    completion_test::test_unsaved(&clang);
+    completion_test::test_chunk_text();
     diagnostic_test::test(&clang);
+    diagnostic_test::test_children_and_deletions(&clang);
     documentation_test::test(&clang);
     source_test::test(&clang);
+    source_test::test_references_and_identity(&clang);
     token_test::test(&clang);
+    token_test::test_debug(&clang);
 
     sonar_test::test(&clang);
 

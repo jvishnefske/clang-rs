@@ -39,3 +39,15 @@ pub fn test(clang: &Clang) {
         test_annotate(&tu, &tokens);
     });
 }
+
+pub fn test_debug(clang: &Clang) {
+    super::with_translation_unit(&clang, "test.cpp", "int a; ", &[], |_, f, tu| {
+        let file = tu.get_file(f).unwrap();
+        let tokens = range!(file, 1, 1, 1, 7).tokenize();
+        assert_eq!(tokens.len(), 3);
+
+        let debug = format!("{:?}", tokens[1]);
+        assert!(debug.starts_with("Token { kind: Identifier, spelling: \"a\", range: SourceRange {"), "{}", debug);
+        assert!(debug.contains("line: 1, column: 6, offset: 5"), "{}", debug);
+    });
+}
