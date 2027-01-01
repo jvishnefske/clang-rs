@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - master
+      - scratch/sonar-cfamily
   pull_request:
     branches:
       - master
