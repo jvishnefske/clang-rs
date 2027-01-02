@@ -1,5 +1,5 @@
 
-        int a;
+        int first_global;
         typedef int Integer;
-        Integer b;
+        Integer second_global;
     

@@ -1,5 +1,5 @@
 
-        enum A {
+        enum Explicit {
             AA = 1,
             AB = 2,
             AC = 3,

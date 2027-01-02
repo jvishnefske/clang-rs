@@ -1,4 +1,4 @@
 
         unsigned int integer = 322;
-        enum A { B = 322, C = 644 };
+        enum Sized { B = 322, C = 644 };
     

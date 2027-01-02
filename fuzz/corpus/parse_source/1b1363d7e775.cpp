@@ -1,3 +1,3 @@
 
-        const int x = 0;
+        extern const int kZero = 0;
     
