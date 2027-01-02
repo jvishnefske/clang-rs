@@ -1,4 +1,4 @@
 
-        void a() { }
-        static void b() { }
+        static void helper() { }
+        void entry() { helper(); }
     

@@ -1,3 +1,3 @@
 
-        struct A { struct { int b; }; int i : 322; };
+        struct A { struct { int b; }; signed int i : 322; };
     

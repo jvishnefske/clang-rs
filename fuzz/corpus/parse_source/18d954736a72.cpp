@@ -1,5 +1,5 @@
 
-        class A { };
-        int A;
-        class A a;
+        class Widget { };
+        int Widget;
+        class Widget widget_instance;
     

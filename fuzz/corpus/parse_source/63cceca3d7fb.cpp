@@ -1,5 +1,5 @@
 
-        int a;
+        int first_count;
         /// \\brief A global integer.
-        int b;
+        int second_count;
     
